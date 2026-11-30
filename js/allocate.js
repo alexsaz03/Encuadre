@@ -29,7 +29,9 @@ function normSize(s, frente, fondo) {
   const f = Math.max(1, Math.floor(Number(s?.frente ?? frente) || 1));
   const d = Math.max(2, Math.floor(Number(s?.fondo ?? fondo) || 2));
   const pico = Math.max(0, Math.floor(Number(s?.pico) || 0));
-  return { frente: f, fondo: d, pico };
+  // Parte del pico reservada a la Plana (modo "forma todo el mundo").
+  const picoPlana = Math.min(pico, Math.max(0, Math.floor(Number(s?.picoPlana) || 0)));
+  return { frente: f, fondo: d, pico, picoPlana };
 }
 
 export const sizeLabel = ({ frente, fondo, pico }) =>
@@ -133,6 +135,7 @@ export function allocate({ counts, forming, frente = 9, fondo = 8, sizes = {} })
       unit: u, ...size,
       boxSlots: (size.fondo - 2) * size.frente,                 // filas completas de regulares
       regsSlots: (size.fondo - 2) * size.frente + size.pico,    // + pico
+      compSlots: (size.fondo - 2) * size.frente + size.pico - size.picoPlana, // sin la parte de la Plana
       mando: null, jsec: [], jpn: [], cabos: [], regs: [], warnings: [], missing: 0,
     };
     c.mando = takeOwn(u, 'CAP');
@@ -235,10 +238,10 @@ export function allocate({ counts, forming, frente = 9, fondo = 8, sizes = {} })
 
   // ── Picos: lo que sobra de las compañías, cuando las filas completas ya
   // están llenas (regulares antes que cabos, propios antes que del pool).
-  for (const c of companies) fillOwn(c.unit, c.regs, c.regsSlots, ['REG']);
-  for (const c of companies) fillFromPool(c.unit, c.regs, c.regsSlots, ['REG']);
-  for (const c of companies) fillOwn(c.unit, c.regs, c.regsSlots, ['CABO']);
-  for (const c of companies) fillFromPool(c.unit, c.regs, c.regsSlots, ['CABO']);
+  for (const c of companies) fillOwn(c.unit, c.regs, c.compSlots, ['REG']);
+  for (const c of companies) fillFromPool(c.unit, c.regs, c.compSlots, ['REG']);
+  for (const c of companies) fillOwn(c.unit, c.regs, c.compSlots, ['CABO']);
+  for (const c of companies) fillFromPool(c.unit, c.regs, c.compSlots, ['CABO']);
 
   // ── Por último, regulares y cabos sobrantes de la Plana ────────────────
   function takePlana(toUnit) {
@@ -286,8 +289,8 @@ export function allocate({ counts, forming, frente = 9, fondo = 8, sizes = {} })
 // Modo "forma todo el mundo": todos los cabos y regulares forman, repartidos
 // a partes iguales entre las compañías que forman, con el frente dado. El
 // fondo (filas completas, iguales en todas) sale de la gente de las
-// compañías; lo que sobra y la gente de la Plana van de pico, y el resto de
-// la división (1 más) a las primeras compañías.
+// compañías. Lo que sobra de las compañías va de pico repartido, uno a cada
+// compañía empezando por la 1ª; detrás, la gente de la Plana, repartida igual.
 export function allocateAll({ counts, forming, frente = 9 }) {
   frente = Math.max(1, Math.floor(frente));
   const formingOrdered = COMPANY_ORDER.filter((u) => forming.includes(u));
@@ -307,18 +310,19 @@ export function allocateAll({ counts, forming, frente = 9 }) {
 
   // 2ª pasada con el tamaño justo de cada compañía.
   const rows = Math.floor(fromCompanies / (n * frente)); // fila de cabos + filas de regulares
-  const per = Math.floor(placed / n);
-  const rem = placed % n;
+  const fromPlana = placed - fromCompanies;
+  const share = (total, i) => Math.floor(total / n) + (i < total % n ? 1 : 0);
   const sizes = {};
   formingOrdered.forEach((u, i) => {
-    const slots = per + (i < rem ? 1 : 0); // fila de cabos + regulares + pico
-    if (rows < 1) { sizes[u] = { frente, fondo: 2, pico: 0 }; return; }
+    if (rows < 1) {
+      sizes[u] = { frente, fondo: 2, pico: 0 };
+      return;
+    }
     let fondo = 1 + rows;
-    let pico = slots - rows * frente;
-    // Si el pico llega a filas enteras, son filas completas.
-    fondo += Math.floor(pico / frente);
-    pico %= frente;
-    sizes[u] = { frente, fondo, pico };
+    let picoComp = share(fromCompanies - n * rows * frente, i);
+    if (picoComp >= frente) { fondo++; picoComp -= frente; } // fila entera de compañías
+    const picoPlana = share(fromPlana, i);
+    sizes[u] = { frente, fondo, pico: picoComp + picoPlana, picoPlana };
   });
   return { ...allocate({ counts, forming, frente, fondo: 2, sizes }), mode: 'all' };
 }

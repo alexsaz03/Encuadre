@@ -338,3 +338,24 @@ test('picos: lo que sobra de las compañías va al final, tras llenar todos los 
   assert.equal(c2.regs.length, 55);
   assert.equal(c1.missing + c2.missing, 0);
 });
+
+test('forma todo el mundo: la Plana va en el pico repartida, 1 a cada compañía desde la 1ª', () => {
+  // Compañías: 3×63 justos (9×8) + 4 regulares de la 4ª, que no forma. Plana: 5 regulares.
+  const input = {
+    counts: {
+      PLANA: { ...PLANA_OK, REG: 5 },
+      1: { ...CIA_EXACTA }, 2: { ...CIA_EXACTA }, 3: { ...CIA_EXACTA },
+      4: { REG: 4 },
+    },
+    forming: ['1', '2', '3'],
+    frente: 9,
+  };
+  const r = allocateAll(input);
+  const pico = (c) => c.regs.slice(c.boxSlots).map((p) => p.origin);
+  assert.deepEqual(r.companies.map(pico), [['4', '4', 'PLANA', 'PLANA'], ['4', 'PLANA', 'PLANA'], ['4', 'PLANA']]);
+  for (const c of r.companies) {
+    assert.equal(c.fondo, 8);
+    assert.equal(c.missing, 0);
+  }
+  assert.deepEqual(r.leftovers, {});
+});

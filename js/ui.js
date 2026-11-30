@@ -319,7 +319,7 @@ function renderCompanyCards(result) {
       ${posRow('Mando', c.mando ? fmtPeople([c.mando], c.unit) : '<span class="empty-note">vacante</span>')}
       ${posRow('Banderín', `de la propia compañía <span class="empty-note">(aparte de los números)</span>`)}
       ${posRow('Jefes de Sección (3)', fmtPeople(c.jsec, c.unit))}
-      ${posRow('Tamaño', `<strong>${sizeLabel(c)}</strong>${c.pico ? ` <span class="empty-note">(${c.pico} de pico en la última fila)</span>` : ''}`)}
+      ${posRow('Tamaño', `<strong>${sizeLabel(c)}</strong>${c.pico ? ` <span class="empty-note">(${c.pico} de pico detrás)</span>` : ''}`)}
       ${posRow(`Jefes de Pelotón (${c.frente})`, fmtPeople(c.jpn, c.unit))}
       ${posRow(`Fila de cabos (${c.frente})`, fmtPeople(c.cabos, c.unit))}
       ${posRow(`Regulares (${c.regsSlots})`, fmtPeople(c.regs, c.unit))}
