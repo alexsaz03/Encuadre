@@ -11,6 +11,11 @@
 //  - El mando de una compañía es siempre propio (Cap; si no, sube un Tte).
 //  - El fondo incluye la fila de jefes de pelotón y la de cabos:
 //    caja = frente × fondo = JPn (frente) + cabos (frente) + regulares ((fondo-2)·frente).
+//  - Cada compañía puede tener su propio frente × fondo, más un "pico" de
+//    regulares en una fila final incompleta.
+//  - Huecos de regulares que sigan vacíos tras poner a todos los regulares:
+//    se cubren con cabos sobrantes (primero los propios, luego los del pool)
+//    y, por último, con los regulares y cabos sobrantes de la Plana.
 
 import { COMPANY_ORDER, RANKS, RANK_INDEX } from './data.js';
 
@@ -18,7 +23,18 @@ const ALL_UNITS = [...COMPANY_ORDER, 'PLANA'];
 
 const modernFirst = (ranks) => [...ranks].sort((a, b) => RANK_INDEX[b] - RANK_INDEX[a]);
 
-export function allocate({ counts, forming, frente, fondo }) {
+function normSize(s, frente, fondo) {
+  const f = Math.max(1, Math.floor(Number(s?.frente ?? frente) || 1));
+  const d = Math.max(2, Math.floor(Number(s?.fondo ?? fondo) || 2));
+  const pico = Math.max(0, Math.floor(Number(s?.pico) || 0));
+  return { frente: f, fondo: d, pico };
+}
+
+export const sizeLabel = ({ frente, fondo, pico }) =>
+  `${frente}×${fondo}` + (pico ? ` +${pico}` : '');
+
+// sizes: { unidad: { frente, fondo, pico? } } opcional; si falta, frente × fondo comunes.
+export function allocate({ counts, forming, frente = 9, fondo = 8, sizes = {} }) {
   frente = Math.max(1, Math.floor(frente));
   fondo = Math.max(2, Math.floor(fondo));
   const formingOrdered = COMPANY_ORDER.filter((u) => forming.includes(u));
@@ -109,9 +125,12 @@ export function allocate({ counts, forming, frente, fondo }) {
   fillOwn('PLANA', plana.suboficiales, 3, ['BDA', 'SGTO1', 'SGTO']);
 
   // ── Compañías que forman: cubrir con gente propia ──────────────────────
-  const regsSlots = (fondo - 2) * frente;
   const companies = formingOrdered.map((u) => {
-    const c = { unit: u, mando: null, jsec: [], jpn: [], cabos: [], regs: [], warnings: [], missing: 0 };
+    const size = normSize(sizes[u], frente, fondo);
+    const c = {
+      unit: u, ...size, regsSlots: (size.fondo - 2) * size.frente + size.pico,
+      mando: null, jsec: [], jpn: [], cabos: [], regs: [], warnings: [], missing: 0,
+    };
     c.mando = takeOwn(u, 'CAP');
     if (!c.mando) {
       const t = takeOwn(u, 'TTE');
@@ -124,9 +143,9 @@ export function allocate({ counts, forming, frente, fondo }) {
       }
     }
     fillOwn(u, c.jsec, 3, ['TTE', 'BDA', 'SGTO1']);
-    fillOwn(u, c.jpn, frente, ['SGTO1', 'SGTO', 'CABO1']);
-    fillOwn(u, c.cabos, frente, ['CABO']);
-    fillOwn(u, c.regs, regsSlots, ['REG']);
+    fillOwn(u, c.jpn, c.frente, ['SGTO1', 'SGTO', 'CABO1']);
+    fillOwn(u, c.cabos, c.frente, ['CABO']);
+    fillOwn(u, c.regs, c.regsSlots, ['REG']);
     return c;
   });
 
@@ -153,14 +172,15 @@ export function allocate({ counts, forming, frente, fondo }) {
     }
     fillFromPoolByPreference(c.unit, c.jsec, 3, ['TTE', 'BDA', 'SGTO1']);
     // Recolocar en JPn al Sgto 1º propio que haya podido quedar liberado.
-    fillOwn(c.unit, c.jpn, frente, ['SGTO1', 'SGTO', 'CABO1']);
-    fillFromPool(c.unit, c.jpn, frente, ['SGTO1', 'SGTO', 'CABO1']);
-    fillFromPool(c.unit, c.cabos, frente, ['CABO']);
-    fillFromPool(c.unit, c.regs, regsSlots, ['REG']);
+    fillOwn(c.unit, c.jpn, c.frente, ['SGTO1', 'SGTO', 'CABO1']);
+    fillFromPool(c.unit, c.jpn, c.frente, ['SGTO1', 'SGTO', 'CABO1']);
+    fillFromPool(c.unit, c.cabos, c.frente, ['CABO']);
+    fillFromPool(c.unit, c.regs, c.regsSlots, ['REG']);
   }
 
   // ── Subidas de empleo cuando ni el pool llega ──────────────────────────
   for (const c of companies) {
+    const frente = c.frente;
     // Jefes de sección: sube un sargento propio.
     while (c.jsec.length < 3) {
       let p = takeOwn(c.unit, 'SGTO');
@@ -200,12 +220,45 @@ export function allocate({ counts, forming, frente, fondo }) {
     c.cabos = [...regFill, ...c.cabos];
 
     // Rellenar la caja de regulares con lo que quede en el pool.
-    fillFromPool(c.unit, c.regs, regsSlots, ['REG']);
+    fillFromPool(c.unit, c.regs, c.regsSlots, ['REG']);
+  }
 
+  // ── Huecos de regulares que siguen vacíos: cabos sobrantes ─────────────
+  // Ya no quedan regulares en ninguna compañía. Primero los cabos sobrantes
+  // de la propia compañía; después los del pool (1-2-3-4-MAPO-SVS).
+  for (const c of companies) fillOwn(c.unit, c.regs, c.regsSlots, ['CABO']);
+  for (const c of companies) fillFromPool(c.unit, c.regs, c.regsSlots, ['CABO']);
+
+  // ── Por último, regulares y cabos sobrantes de la Plana ────────────────
+  function takePlana(toUnit) {
+    for (const rank of ['REG', 'CABO']) {
+      if (avail.PLANA[rank] > 0) {
+        avail.PLANA[rank]--;
+        recordTransfer('PLANA', toUnit, rank);
+        return { rank, origin: 'PLANA' };
+      }
+    }
+    return null;
+  }
+  for (const c of companies) {
+    while (c.cabos.length < c.frente) {
+      const p = takePlana(c.unit);
+      if (!p) break;
+      if (p.rank === 'REG') c.cabos.unshift(p); // los regulares, por la izquierda
+      else c.cabos.push(p);
+    }
+    while (c.regs.length < c.regsSlots) {
+      const p = takePlana(c.unit);
+      if (!p) break;
+      c.regs.push(p);
+    }
+  }
+
+  for (const c of companies) {
     c.missing =
-      (frente - c.jpn.length) + (frente - c.cabos.length) + (regsSlots - c.regs.length);
+      (c.frente - c.jpn.length) + (c.frente - c.cabos.length) + (c.regsSlots - c.regs.length);
     if (c.missing > 0)
-      c.warnings.push(`Faltan ${c.missing} persona(s) para completar la caja de ${frente}×${fondo}.`);
+      c.warnings.push(`Faltan ${c.missing} persona(s) para completar la caja de ${sizeLabel(c)}.`);
   }
 
   // ── Sin formar: lo que queda disponible en cada unidad ─────────────────
@@ -217,6 +270,37 @@ export function allocate({ counts, forming, frente, fondo }) {
   }
 
   return { plana, companies, transfers, leftovers, frente, fondo };
+}
+
+// Modo "forma todo el mundo": todos los cabos y regulares forman, repartidos
+// a partes iguales entre las compañías que forman, con el frente dado. El
+// fondo sale solo; lo que no llega a fila completa va de pico, y el resto
+// de la división (1 más) a las primeras compañías.
+export function allocateAll({ counts, forming, frente = 9 }) {
+  frente = Math.max(1, Math.floor(frente));
+  const formingOrdered = COMPANY_ORDER.filter((u) => forming.includes(u));
+  const n = formingOrdered.length;
+  if (!n) return allocate({ counts, forming, frente, fondo: 2 });
+
+  // 1ª pasada con cajas enormes: cuántos cabos + regulares acaban formando
+  // en filas de cabos y regulares (descontados los cabos que suben a JPn).
+  let total = 0;
+  for (const u of ALL_UNITS)
+    for (const r of ['CABO', 'REG']) total += Math.max(0, Math.floor(Number(counts[u]?.[r]) || 0));
+  const huge = 2 + Math.ceil(total / frente) + 1;
+  const probe = allocate({ counts, forming, frente, fondo: huge });
+  const placed = probe.companies.reduce((s, c) => s + c.cabos.length + c.regs.length, 0);
+
+  // 2ª pasada con el tamaño justo de cada compañía.
+  const per = Math.floor(placed / n);
+  const rem = placed % n;
+  const sizes = {};
+  formingOrdered.forEach((u, i) => {
+    const slots = per + (i < rem ? 1 : 0); // fila de cabos + regulares
+    if (slots < frente) sizes[u] = { frente, fondo: 2, pico: 0 };
+    else sizes[u] = { frente, fondo: 1 + Math.floor(slots / frente), pico: slots % frente };
+  });
+  return { ...allocate({ counts, forming, frente, fondo: 2, sizes }), mode: 'all' };
 }
 
 // Resumen empleo × origen de una compañía encuadrada (incluye mando y jefes).

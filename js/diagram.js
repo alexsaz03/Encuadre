@@ -2,6 +2,7 @@
 // de origen de cada persona. El frente queda arriba.
 
 import { UNIT_BY_ID, RANK_BY_ID } from './data.js';
+import { sizeLabel } from './allocate.js';
 
 const CELL = 26;
 const R = 11;
@@ -119,7 +120,10 @@ function drawPlana(svg, x0, y0, plana) {
   return { width, rows: 4 };
 }
 
-function drawCompany(svg, x0, y0, c, frente, fondo) {
+const companyRows = (c) => 2 + c.fondo + (c.pico > 0 ? 1 : 0);
+
+function drawCompany(svg, x0, y0, c) {
+  const { frente } = c;
   const width = frente * CELL;
   const g = el('g', { transform: `translate(${x0},${y0})` });
   const cx = width / 2;
@@ -133,8 +137,8 @@ function drawCompany(svg, x0, y0, c, frente, fondo) {
   drawRow(g, width, 2 * CELL, c.jpn, frente, 'Jefe de pelotón sin cubrir');
   drawRow(g, width, 3 * CELL, c.cabos, frente, 'Hueco en la fila de cabos');
   const xs = rowXs(width, frente);
-  const regRows = fondo - 2;
-  for (let i = 0; i < regRows * frente; i++) {
+  // Regulares: filas completas y, si hay pico, una fila final incompleta.
+  for (let i = 0; i < c.regsSlots; i++) {
     const col = i % frente;
     const row = Math.floor(i / frente);
     const y = (4 + row) * CELL;
@@ -142,10 +146,10 @@ function drawCompany(svg, x0, y0, c, frente, fondo) {
     else emptySlot(g, xs[col], y, 'Hueco sin cubrir');
   }
   svg.appendChild(g);
-  return { width, rows: 2 + fondo };
+  return { width, rows: companyRows(c) };
 }
 
-function blockLabel(svg, x0, width, y, unitId, total, agregados) {
+function blockLabel(svg, x0, width, y, unitId, total, agregados, size) {
   const u = UNIT_BY_ID[unitId];
   const cx = x0 + width / 2;
   svg.appendChild(el('text', {
@@ -155,23 +159,23 @@ function blockLabel(svg, x0, width, y, unitId, total, agregados) {
   svg.appendChild(el('text', {
     x: cx, y: y + 32, 'text-anchor': 'middle',
     'font-size': 11, fill: '#5c6b5d',
-  }, `${total} formando` + (agregados > 0 ? ` · ${agregados} agreg.` : '')));
+  }, (size ? `${size} · ` : '') + `${total} formando` + (agregados > 0 ? ` · ${agregados} agreg.` : '')));
 }
 
 const countPeople = (lists) => lists.flat().filter(Boolean);
 
 export function renderDiagram(svg, result) {
-  const { plana, companies, frente, fondo } = result;
+  const { plana, companies } = result;
   svg.textContent = '';
   svg.setAttribute('font-family', "system-ui, -apple-system, 'Segoe UI', sans-serif");
 
   const blocks = [
     { kind: 'plana', data: plana, width: 3 * CELL },
-    ...companies.map((c) => ({ kind: 'cia', data: c, width: frente * CELL })),
+    ...companies.map((c) => ({ kind: 'cia', data: c, width: c.frente * CELL })),
   ];
 
   const totalW = MARGIN * 2 + blocks.reduce((s, b) => s + b.width, 0) + BLOCK_GAP * (blocks.length - 1);
-  const maxRows = Math.max(4, 2 + fondo);
+  const maxRows = Math.max(4, ...companies.map(companyRows));
   const topY = MARGIN + 18 + FRONT_GAP; // línea de frente + hueco
   const totalH = topY + (maxRows - 1) * CELL + R + 10 + LABEL_H;
 
@@ -198,10 +202,10 @@ export function renderDiagram(svg, result) {
       blockLabel(svg, x, b.width, labelY, 'PLANA', total.length,
         total.filter((p) => p.origin !== 'PLANA').length);
     } else {
-      drawCompany(svg, x, topY, b.data, frente, fondo);
+      drawCompany(svg, x, topY, b.data);
       const total = countPeople([[b.data.mando], b.data.jsec, b.data.jpn, b.data.cabos, b.data.regs]);
       blockLabel(svg, x, b.width, labelY, b.data.unit, total.length,
-        total.filter((p) => p.origin !== b.data.unit).length);
+        total.filter((p) => p.origin !== b.data.unit).length, sizeLabel(b.data));
     }
     x += b.width + BLOCK_GAP;
   }

@@ -4,7 +4,7 @@ import {
   UNITS, UNIT_BY_ID, RANK_BY_ID, RANK_INDEX,
   COMPANY_ORDER, COMPANY_RANKS, PLANA_RANKS,
 } from './data.js';
-import { allocate } from './allocate.js';
+import { allocate, allocateAll, sizeLabel } from './allocate.js';
 import { renderDiagram, downloadPNG } from './diagram.js';
 
 const STORAGE_KEY = 'encuadre-v1';
@@ -21,7 +21,11 @@ let state = {
   forming: [],  // compañías que forman (sin Plana)
   frente: 9,
   fondo: 8,
+  mode: 'fixed', // 'fixed' (cuadrar a un tamaño) | 'all' (forma todo el mundo)
+  sizes: {},     // compañía -> { frente, fondo } cuando no va al tamaño común
 };
+
+const freshState = () => ({ counts: {}, forming: [], frente: 9, fondo: 8, mode: 'fixed', sizes: {} });
 
 function loadState() {
   try {
@@ -122,15 +126,101 @@ function buildFormingList() {
 
 // ── Paso 3: tamaño ────────────────────────────────────────────────────────
 
+const clampInt = (v, min, max) => Math.min(max, Math.max(min, Math.floor(Number(v) || 0)));
+const formingOrdered = () => COMPANY_ORDER.filter((u) => state.forming.includes(u));
+const sizeOf = (u) => state.sizes[u] || { frente: state.frente, fondo: state.fondo };
+
+function renderSizeStep() {
+  const section = document.querySelector('.step[data-step="2"]');
+  section.classList.toggle('mode-all', state.mode === 'all');
+  document.querySelectorAll('input[name="size-mode"]').forEach((r) => { r.checked = r.value === state.mode; });
+  $('#size-hint').textContent = state.mode === 'all'
+    ? 'Elige el frente: el fondo de cada compañía sale solo para que formen todos los cabos y regulares.'
+    : 'Tamaño común para todas (el fondo incluye la fila de jefes de pelotón y la de cabos: 9×8 = caja de 72). Debajo puedes cambiar el de cada compañía.';
+  updateSizeSummary();
+  if (state.mode === 'all') renderAllPreview();
+  else renderPerCompanySizes();
+}
+
 function updateSizeSummary() {
   const f = Number($('#frente').value) || 0;
   const d = Number($('#fondo').value) || 0;
   const el = $('#size-summary');
+  if (state.mode === 'all') { el.textContent = ''; return; }
   if (f >= 1 && d >= 2) {
-    el.textContent = `Caja de ${f * d} por compañía: ${f} jefes de pelotón + ${f} cabos + ${f * (d - 2)} regulares (más el capitán y los 3 jefes de sección).`;
+    el.textContent = `Caja de ${f * d}: ${f} jefes de pelotón + ${f} cabos + ${f * (d - 2)} regulares (más el capitán y los 3 jefes de sección).`;
   } else {
     el.textContent = 'El fondo mínimo es 2 (fila de jefes de pelotón + fila de cabos).';
   }
+}
+
+function renderPerCompanySizes() {
+  const wrap = $('#size-per-company');
+  wrap.textContent = '';
+  const units = formingOrdered();
+  if (!units.length) {
+    wrap.innerHTML = '<p class="empty-note">Marca en el paso 2 qué compañías forman.</p>';
+    return;
+  }
+  for (const u of units) {
+    const unit = UNIT_BY_ID[u];
+    const size = sizeOf(u);
+    const row = document.createElement('div');
+    row.className = 'cia-size' + (state.sizes[u] ? ' custom' : '');
+    row.innerHTML = `<span class="name"><span class="dot" style="background:${unit.color}"></span>${unit.name}</span>
+      <input type="number" inputmode="numeric" min="1" max="30" aria-label="Frente ${unit.name}" value="${size.frente}">
+      <span class="x">×</span>
+      <input type="number" inputmode="numeric" min="2" max="30" aria-label="Fondo ${unit.name}" value="${size.fondo}">
+      <span class="info"></span>`;
+    const [fi, di] = row.querySelectorAll('input');
+    const info = row.querySelector('.info');
+    const update = () => {
+      const f = clampInt(fi.value, 1, 30);
+      const d = clampInt(di.value, 2, 30);
+      info.textContent = `caja de ${f * d}`;
+      if (f === state.frente && d === state.fondo) delete state.sizes[u];
+      else state.sizes[u] = { frente: f, fondo: d };
+      row.classList.toggle('custom', !!state.sizes[u]);
+      saveState();
+    };
+    info.textContent = `caja de ${size.frente * size.fondo}`;
+    fi.addEventListener('change', update);
+    di.addEventListener('change', update);
+    fi.addEventListener('input', () => { if (Number(fi.value) >= 1) update(); });
+    di.addEventListener('input', () => { if (Number(di.value) >= 2) update(); });
+    wrap.appendChild(row);
+  }
+}
+
+function renderAllPreview() {
+  const wrap = $('#size-per-company');
+  wrap.textContent = '';
+  const frente = Number($('#frente').value);
+  if (!state.forming.length || !(frente >= 1)) {
+    wrap.innerHTML = '<p class="empty-note">Marca en el paso 2 qué compañías forman y elige un frente.</p>';
+    return;
+  }
+  const r = allocateAll({ counts: state.counts, forming: state.forming, frente });
+  for (const c of r.companies) {
+    const unit = UNIT_BY_ID[c.unit];
+    const row = document.createElement('div');
+    row.className = 'cia-size';
+    row.innerHTML = `<span class="name"><span class="dot" style="background:${unit.color}"></span>${unit.name}</span>
+      <strong>${sizeLabel(c)}</strong>
+      <span class="info">${c.frente + c.regsSlots} cabos y regulares</span>`;
+    wrap.appendChild(row);
+  }
+}
+
+// Tamaño común: en modo fijo, cambiarlo pone a todas las compañías a ese tamaño.
+function onCommonSizeInput() {
+  const f = Number($('#frente').value);
+  const d = Number($('#fondo').value);
+  if (f >= 1) state.frente = clampInt(f, 1, 30);
+  if (d >= 2) state.fondo = clampInt(d, 2, 30);
+  if (state.mode === 'fixed') state.sizes = {};
+  saveState();
+  renderSizeStep();
 }
 
 // ── Navegación del wizard ─────────────────────────────────────────────────
@@ -148,7 +238,7 @@ function showStep(n) {
   $('#btn-next').classList.toggle('hidden', step === STEPS - 1);
   $('#btn-go').classList.toggle('hidden', step !== STEPS - 1);
   if (step === 1) buildFormingList();
-  if (step === 2) updateSizeSummary();
+  if (step === 2) renderSizeStep();
   window.scrollTo({ top: 0 });
 }
 
@@ -229,9 +319,10 @@ function renderCompanyCards(result) {
       ${posRow('Mando', c.mando ? fmtPeople([c.mando], c.unit) : '<span class="empty-note">vacante</span>')}
       ${posRow('Banderín', `de la propia compañía <span class="empty-note">(aparte de los números)</span>`)}
       ${posRow('Jefes de Sección (3)', fmtPeople(c.jsec, c.unit))}
-      ${posRow(`Jefes de Pelotón (${result.frente})`, fmtPeople(c.jpn, c.unit))}
-      ${posRow(`Fila de cabos (${result.frente})`, fmtPeople(c.cabos, c.unit))}
-      ${posRow(`Regulares (${(result.fondo - 2) * result.frente})`, fmtPeople(c.regs, c.unit))}
+      ${posRow('Tamaño', `<strong>${sizeLabel(c)}</strong>${c.pico ? ` <span class="empty-note">(${c.pico} de pico en la última fila)</span>` : ''}`)}
+      ${posRow(`Jefes de Pelotón (${c.frente})`, fmtPeople(c.jpn, c.unit))}
+      ${posRow(`Fila de cabos (${c.frente})`, fmtPeople(c.cabos, c.unit))}
+      ${posRow(`Regulares (${c.regsSlots})`, fmtPeople(c.regs, c.unit))}
       ${warnList(c.warnings)}`;
     wrap.appendChild(card);
   }
@@ -303,6 +394,14 @@ function psCard(unitId, badge, rows) {
   </div>`;
 }
 
+// "9×8" si todas iguales; si no, "1ª 9×9 · 2ª 9×8 ...".
+function headSize(result) {
+  const labels = result.companies.map(sizeLabel);
+  if (!labels.length) return '';
+  if (labels.every((l) => l === labels[0])) return labels[0];
+  return result.companies.map((c) => `${SHORT_NAME[c.unit]} ${sizeLabel(c)}`).join(' · ');
+}
+
 function buildPrintSheet(result) {
   const givesByUnit = {};
   for (const t of result.transfers) (givesByUnit[t.from] = givesByUnit[t.from] || []).push(t);
@@ -333,7 +432,7 @@ function buildPrintSheet(result) {
   for (const c of result.companies) {
     const all = [c.mando, ...c.jsec, ...c.jpn, ...c.cabos, ...c.regs].filter(Boolean);
     const agg = all.filter((x) => x.origin !== c.unit).length;
-    cards.push(psCard(c.unit, `${all.length} formando${agg ? ` · ${agg} agr.` : ''}`, [
+    cards.push(psCard(c.unit, `${sizeLabel(c)} · ${all.length} formando${agg ? ` · ${agg} agr.` : ''}`, [
       ['Mando', c.mando ? fmtPeople([c.mando], c.unit) : 'vacante'],
       ['JSec', fmtPeople(c.jsec, c.unit)],
       ['JPn', fmtPeople(c.jpn, c.unit)],
@@ -351,7 +450,7 @@ function buildPrintSheet(result) {
   const sheet = $('#print-sheet');
   sheet.innerHTML = `
     <div class="ps-head">
-      <span>FORMACIÓN ${result.frente}×${result.fondo}</span>
+      <span>FORMACIÓN ${headSize(result)}</span>
       <span class="date">${fileStamp()}</span>
     </div>
     <div class="ps-diagram"></div>
@@ -371,20 +470,23 @@ function runAllocation() {
   }
   const frente = Math.floor(Number($('#frente').value));
   const fondo = Math.floor(Number($('#fondo').value));
-  if (!(frente >= 1) || !(fondo >= 2)) {
+  if (!(frente >= 1) || (state.mode === 'fixed' && !(fondo >= 2))) {
     alert('Revisa el frente (mínimo 1) y el fondo (mínimo 2).');
     return;
   }
   state.frente = frente;
-  state.fondo = fondo;
+  if (fondo >= 2) state.fondo = fondo;
   saveState();
 
-  const result = allocate({
-    counts: state.counts,
-    forming: state.forming,
-    frente,
-    fondo,
-  });
+  const result = state.mode === 'all'
+    ? allocateAll({ counts: state.counts, forming: state.forming, frente })
+    : allocate({
+      counts: state.counts,
+      forming: state.forming,
+      frente,
+      fondo: state.fondo,
+      sizes: Object.fromEntries(state.forming.map((u) => [u, sizeOf(u)])),
+    });
 
   $('#global-warnings').innerHTML = warnList(result.plana.warnings.length || result.companies.some((c) => c.warnings.length)
     ? ['Revisa los avisos marcados en cada compañía.']
@@ -413,8 +515,15 @@ $('#btn-back').addEventListener('click', () => showStep(step - 1));
 $('#btn-go').addEventListener('click', runAllocation);
 document.querySelectorAll('.step-dot').forEach((d) =>
   d.addEventListener('click', () => showStep(Number(d.dataset.step))));
-$('#frente').addEventListener('input', () => { updateSizeSummary(); });
-$('#fondo').addEventListener('input', () => { updateSizeSummary(); });
+$('#frente').addEventListener('input', onCommonSizeInput);
+$('#fondo').addEventListener('input', onCommonSizeInput);
+document.querySelectorAll('input[name="size-mode"]').forEach((r) =>
+  r.addEventListener('change', () => {
+    if (!r.checked) return;
+    state.mode = r.value;
+    saveState();
+    renderSizeStep();
+  }));
 
 $('#btn-edit').addEventListener('click', () => {
   $('#results').classList.add('hidden');
@@ -437,16 +546,117 @@ $('#btn-print').addEventListener('click', () => {
   window.print();
   document.title = prev;
 });
-function resetAll() {
-  state = { counts: {}, forming: [], frente: 9, fondo: 8 };
-  saveState();
+function applyStateToForm() {
   buildUnitCards();
-  $('#frente').value = 9;
-  $('#fondo').value = 8;
+  $('#frente').value = state.frente;
+  $('#fondo').value = state.fondo;
   $('#results').classList.add('hidden');
   $('#wizard').classList.remove('hidden');
   showStep(0);
 }
+
+function resetAll() {
+  state = freshState();
+  saveState();
+  applyStateToForm();
+  setFileStatus('');
+}
+
+// ── Guardar / abrir archivo con los números ───────────────────────────────
+
+function setFileStatus(msg, isError = false) {
+  const el = $('#file-status');
+  el.textContent = msg;
+  el.classList.toggle('error', isError);
+}
+
+async function saveToFile() {
+  const data = {
+    app: 'encuadre',
+    version: 2,
+    savedAt: new Date().toISOString(),
+    counts: state.counts,
+    forming: state.forming,
+    frente: state.frente,
+    fondo: state.fondo,
+    mode: state.mode,
+    sizes: state.sizes,
+  };
+  const text = JSON.stringify(data, null, 2);
+  const name = `Encuadre ${fileStamp()}.json`;
+  // Chrome/Edge: diálogo para elegir dónde guardar. Resto: descarga normal.
+  if (window.showSaveFilePicker) {
+    try {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: name,
+        types: [{ description: 'Números de encuadre', accept: { 'application/json': ['.json'] } }],
+      });
+      const w = await handle.createWritable();
+      await w.write(text);
+      await w.close();
+      setFileStatus(`Guardado en «${handle.name}».`);
+      return;
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+      // si falla, se cae a la descarga normal
+    }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  setFileStatus(`Descargado como «${name}».`);
+}
+
+// Valida y limpia lo leído del archivo; lanza si no es un archivo de encuadre.
+function parseSaved(text) {
+  const d = JSON.parse(text);
+  if (!d || typeof d !== 'object' || typeof d.counts !== 'object' || d.counts === null)
+    throw new Error('no es un archivo de encuadre');
+  const next = freshState();
+  for (const unit of UNITS) {
+    const ranks = unit.id === 'PLANA' ? PLANA_RANKS : COMPANY_RANKS;
+    const src = d.counts[unit.id];
+    if (!src || typeof src !== 'object') continue;
+    for (const r of ranks) {
+      const n = clampInt(src[r], 0, 500);
+      if (n > 0) (next.counts[unit.id] = next.counts[unit.id] || {})[r] = n;
+    }
+  }
+  if (Array.isArray(d.forming)) next.forming = d.forming.filter((u) => COMPANY_ORDER.includes(u));
+  if (Number(d.frente) >= 1) next.frente = clampInt(d.frente, 1, 30);
+  if (Number(d.fondo) >= 2) next.fondo = clampInt(d.fondo, 2, 30);
+  if (d.mode === 'all' || d.mode === 'fixed') next.mode = d.mode;
+  if (d.sizes && typeof d.sizes === 'object') {
+    for (const u of COMPANY_ORDER) {
+      const s = d.sizes[u];
+      if (s && Number(s.frente) >= 1 && Number(s.fondo) >= 2)
+        next.sizes[u] = { frente: clampInt(s.frente, 1, 30), fondo: clampInt(s.fondo, 2, 30) };
+    }
+  }
+  return next;
+}
+
+async function openFile(file) {
+  try {
+    state = parseSaved(await file.text());
+    saveState();
+    applyStateToForm();
+    setFileStatus(`Cargado «${file.name}».`);
+  } catch {
+    setFileStatus(`No se ha podido abrir «${file.name}»: no es un archivo de encuadre válido.`, true);
+  }
+}
+
+$('#btn-save').addEventListener('click', saveToFile);
+$('#btn-save-results').addEventListener('click', saveToFile);
+$('#btn-open').addEventListener('click', () => $('#file-input').click());
+$('#file-input').addEventListener('change', (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (file) openFile(file);
+  e.target.value = '';
+});
 $('#btn-reset').addEventListener('click', () => {
   if (confirm('¿Borrar todos los números metidos?')) resetAll();
 });

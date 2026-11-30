@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { allocate } from '../js/allocate.js';
+import { allocate, allocateAll } from '../js/allocate.js';
 
 // Plana justa: TCol de mando, 3 oficiales y 3 suboficiales propios.
 const PLANA_OK = { TCOL: 1, CTE: 1, CAP: 1, TTE: 1, BDA: 1, SGTO1: 1, SGTO: 1 };
@@ -205,4 +205,99 @@ test('el fondo incluye las filas de JPn y cabos (9x8 = caja de 72)', () => {
   const r = allocate(base({ 1: { ...CIA_EXACTA } }));
   const c = r.companies[0];
   assert.equal(c.jpn.length + c.cabos.length + c.regs.length, 72);
+});
+
+test('cabos sobrantes propios cubren huecos de regulares en su compañía', () => {
+  // 1ª: 11 cabos (sobran 2) y 52 regulares (faltan 2).
+  const r = allocate(base({ 1: { ...CIA_EXACTA, CABO: 11, REG: 52 } }));
+  const c = r.companies[0];
+  assert.equal(c.regs.length, 54);
+  assert.equal(c.regs.filter((p) => p.rank === 'CABO' && p.origin === '1').length, 2);
+  assert.equal(c.missing, 0);
+  assert.equal(r.leftovers['1'], undefined);
+});
+
+test('cabos de otra unidad cubren huecos de regulares solo tras agotar regulares', () => {
+  // 1ª: faltan 5 regulares. MAPO (no forma) tiene 2 regulares y 4 cabos.
+  const input = base({ 1: { ...CIA_EXACTA, REG: 49 } });
+  input.counts.MAPO = { CABO: 4, REG: 2 };
+  const r = allocate(input);
+  const c = r.companies[0];
+  assert.equal(c.regs.length, 54);
+  assert.equal(c.regs.filter((p) => p.origin === 'MAPO' && p.rank === 'REG').length, 2);
+  assert.equal(c.regs.filter((p) => p.origin === 'MAPO' && p.rank === 'CABO').length, 3);
+  assert.deepEqual(r.leftovers.MAPO, { CABO: 1 });
+});
+
+test('cabos sobrantes de una compañía que forma pasan a otra con huecos', () => {
+  const r = allocate(base({
+    1: { ...CIA_EXACTA, CABO: 12 },        // sobran 3 cabos
+    2: { ...CIA_EXACTA, REG: 52 },         // faltan 2 regulares
+  }));
+  const c1 = r.companies.find((c) => c.unit === '1');
+  const c2 = r.companies.find((c) => c.unit === '2');
+  assert.equal(c1.missing, 0);
+  assert.equal(c2.missing, 0);
+  assert.equal(c2.regs.filter((p) => p.rank === 'CABO' && p.origin === '1').length, 2);
+  assert.deepEqual(r.leftovers['1'], { CABO: 1 });
+});
+
+test('regulares y luego cabos de la Plana cubren los huecos que queden', () => {
+  const input = base({ 1: { ...CIA_EXACTA, REG: 50 } }); // faltan 4
+  input.counts.PLANA = { ...PLANA_OK, REG: 2, CABO: 5 };
+  const r = allocate(input);
+  const c = r.companies[0];
+  assert.equal(c.missing, 0);
+  assert.deepEqual(
+    r.transfers.filter((t) => t.from === 'PLANA'),
+    [{ from: 'PLANA', to: '1', rank: 'REG', count: 2 }, { from: 'PLANA', to: '1', rank: 'CABO', count: 2 }]
+  );
+  assert.deepEqual(r.leftovers.PLANA, { CABO: 3 });
+});
+
+test('tamaño distinto por compañía', () => {
+  const r = allocate({
+    counts: { PLANA: { ...PLANA_OK }, 1: { ...CIA_EXACTA }, 2: { ...CIA_EXACTA } },
+    forming: ['1', '2'],
+    sizes: { 1: { frente: 9, fondo: 9 }, 2: { frente: 9, fondo: 8 } },
+  });
+  const [c1, c2] = r.companies;
+  assert.equal(c1.fondo, 9);
+  assert.equal(c1.regsSlots, 63);
+  assert.equal(c1.regs.length, 54 + 9 - 9); // tira de lo que haya: 54 regs
+  assert.equal(c2.regsSlots, 54);
+  assert.equal(c2.regs.length, 54);
+});
+
+test('forma todo el mundo: reparto equitativo con pico a las primeras', () => {
+  // 4 compañías exactas a 9x8 (63 cabos+regs cada una) + 6 regulares de MAPO.
+  const input = {
+    counts: {
+      PLANA: { ...PLANA_OK },
+      1: { ...CIA_EXACTA }, 2: { ...CIA_EXACTA }, 3: { ...CIA_EXACTA }, 4: { ...CIA_EXACTA },
+      MAPO: { REG: 6 },
+    },
+    forming: ['1', '2', '3', '4'],
+    frente: 9,
+  };
+  const r = allocateAll(input);
+  assert.deepEqual(r.companies.map((c) => [c.fondo, c.pico]), [[8, 2], [8, 2], [8, 1], [8, 1]]);
+  assert.ok(r.companies.every((c) => c.missing === 0));
+  assert.equal(r.leftovers.MAPO, undefined);
+});
+
+test('forma todo el mundo: sube o baja el fondo según la gente', () => {
+  const input = {
+    counts: {
+      PLANA: { ...PLANA_OK, REG: 3 },
+      1: { ...CIA_EXACTA, REG: 70 }, 2: { ...CIA_EXACTA, REG: 30 },
+    },
+    forming: ['1', '2'],
+    frente: 9,
+  };
+  // cabos+regs = 9+70 + 9+30 + 3 = 121 → 61 y 60 → 9×7 +7 y 9×7 +6
+  const r = allocateAll(input);
+  assert.deepEqual(r.companies.map((c) => [c.fondo, c.pico]), [[7, 7], [7, 6]]);
+  assert.ok(r.companies.every((c) => c.missing === 0));
+  assert.deepEqual(r.leftovers, {});
 });

@@ -38,20 +38,32 @@
 
       <section class="step hidden" data-step="2">
         <h2>¿De cuánto se forma?</h2>
-        <p class="hint">Frente × fondo de la caja de cada compañía. El fondo incluye la fila de
-          jefes de pelotón y la de cabos (9×8 = caja de 72).</p>
+        <div class="mode-switch" role="radiogroup" aria-label="Modo de encuadre">
+          <label class="mode-option">
+            <input type="radio" name="size-mode" value="fixed">
+            <span><strong>Cuadrar a un tamaño</strong>
+              <small>Tú eliges frente × fondo, igual para todas o distinto en cada compañía.</small></span>
+          </label>
+          <label class="mode-option">
+            <input type="radio" name="size-mode" value="all">
+            <span><strong>Forma todo el mundo</strong>
+              <small>Todos los cabos y regulares forman, repartidos a partes iguales. El pico va a las primeras compañías.</small></span>
+          </label>
+        </div>
+        <p id="size-hint" class="hint"></p>
         <div class="size-picker">
           <label>
             <span>Frente</span>
             <input id="frente" type="number" inputmode="numeric" min="1" max="30" value="9">
           </label>
-          <span class="times">×</span>
-          <label>
+          <span class="times fondo-only">×</span>
+          <label class="fondo-only">
             <span>Fondo</span>
             <input id="fondo" type="number" inputmode="numeric" min="2" max="30" value="8">
           </label>
         </div>
         <p id="size-summary" class="hint"></p>
+        <div id="size-per-company"></div>
       </section>
 
       <div class="nav-buttons">
@@ -59,6 +71,12 @@
         <button id="btn-next" class="primary">Siguiente →</button>
         <button id="btn-go" class="primary hidden">⚑ Encuadrar</button>
       </div>
+      <div class="file-row">
+        <button id="btn-save" class="ghost">💾 Guardar números en archivo</button>
+        <button id="btn-open" class="ghost">📂 Abrir archivo guardado</button>
+        <input id="file-input" type="file" accept=".json,.encuadre,application/json" hidden>
+      </div>
+      <p id="file-status" class="hint file-status" role="status"></p>
       <p class="hint reset-row"><button id="btn-reset" class="link">Borrar todos los datos</button></p>
     </div>
 
@@ -68,6 +86,7 @@
         <button id="btn-edit" class="ghost">← Editar datos</button>
         <button id="btn-png" class="primary">Descargar dibujo (PNG)</button>
         <button id="btn-print" class="ghost">Imprimir</button>
+        <button id="btn-save-results" class="ghost">💾 Guardar números</button>
       </div>
 
       <div id="global-warnings"></div>
@@ -96,7 +115,7 @@
   </main>
 
   <footer>
-    <p>Los datos se guardan solo en este navegador.</p>
+    <p>Los datos se guardan solo en este navegador. Para llevarlos a otro sitio o no perderlos, usa «Guardar números en archivo».</p>
   </footer>
 
   <script type="module" src="js/ui.js"></script>
