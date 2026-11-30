@@ -301,3 +301,40 @@ test('forma todo el mundo: sube o baja el fondo según la gente', () => {
   assert.ok(r.companies.every((c) => c.missing === 0));
   assert.deepEqual(r.leftovers, {});
 });
+
+test('forma todo el mundo: filas completas con gente de compañías, la Plana en el pico', () => {
+  // Compañías: 4×63 = 252 justos para 9×8. La Plana tiene 6 regulares.
+  // La 4ª va corta (60 reg) y MAPO aporta 3: todos los cuadros completos con compañías.
+  const input = {
+    counts: {
+      PLANA: { ...PLANA_OK, REG: 6 },
+      1: { ...CIA_EXACTA }, 2: { ...CIA_EXACTA }, 3: { ...CIA_EXACTA },
+      4: { ...CIA_EXACTA, REG: 51 },
+      MAPO: { REG: 3 },
+    },
+    forming: ['1', '2', '3', '4'],
+    frente: 9,
+  };
+  const r = allocateAll(input);
+  assert.deepEqual(r.companies.map((c) => [c.fondo, c.pico]), [[8, 2], [8, 2], [8, 1], [8, 1]]);
+  for (const c of r.companies) {
+    assert.equal(c.missing, 0);
+    assert.ok(c.regs.slice(0, c.boxSlots).every((p) => p.origin !== 'PLANA'), `${c.unit}: Plana dentro del cuadro`);
+    assert.ok(c.regs.slice(c.boxSlots).every((p) => p.origin === 'PLANA'));
+  }
+  assert.deepEqual(r.leftovers, {});
+});
+
+test('picos: lo que sobra de las compañías va al final, tras llenar todos los cuadros', () => {
+  // 1ª tiene 5 regulares de más; la 2ª, 3 de menos. Tamaño 9×8 +1 cada una.
+  const r = allocate({
+    counts: { PLANA: { ...PLANA_OK }, 1: { ...CIA_EXACTA, REG: 59 }, 2: { ...CIA_EXACTA, REG: 51 } },
+    forming: ['1', '2'],
+    sizes: { 1: { frente: 9, fondo: 8, pico: 1 }, 2: { frente: 9, fondo: 8, pico: 1 } },
+  });
+  const [c1, c2] = r.companies;
+  assert.equal(c2.regs.slice(0, 54).filter((p) => p.origin === '1').length, 3); // cuadro de la 2ª completo
+  assert.equal(c1.regs.length, 55);
+  assert.equal(c2.regs.length, 55);
+  assert.equal(c1.missing + c2.missing, 0);
+});

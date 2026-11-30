@@ -120,7 +120,7 @@ function drawPlana(svg, x0, y0, plana) {
   return { width, rows: 4 };
 }
 
-const companyRows = (c) => 2 + c.fondo + (c.pico > 0 ? 1 : 0);
+const companyRows = (c) => 2 + c.fondo + Math.ceil((c.pico || 0) / c.frente);
 
 function drawCompany(svg, x0, y0, c) {
   const { frente } = c;

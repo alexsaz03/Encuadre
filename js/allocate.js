@@ -12,7 +12,9 @@
 //  - El fondo incluye la fila de jefes de pelotón y la de cabos:
 //    caja = frente × fondo = JPn (frente) + cabos (frente) + regulares ((fondo-2)·frente).
 //  - Cada compañía puede tener su propio frente × fondo, más un "pico" de
-//    regulares en una fila final incompleta.
+//    regulares en una fila final incompleta. Las filas completas se llenan
+//    antes que ningún pico, y solo con gente de las compañías; el pico es lo
+//    que sobra, y la Plana entra la última.
 //  - Huecos de regulares que sigan vacíos tras poner a todos los regulares:
 //    se cubren con cabos sobrantes (primero los propios, luego los del pool)
 //    y, por último, con los regulares y cabos sobrantes de la Plana.
@@ -128,7 +130,9 @@ export function allocate({ counts, forming, frente = 9, fondo = 8, sizes = {} })
   const companies = formingOrdered.map((u) => {
     const size = normSize(sizes[u], frente, fondo);
     const c = {
-      unit: u, ...size, regsSlots: (size.fondo - 2) * size.frente + size.pico,
+      unit: u, ...size,
+      boxSlots: (size.fondo - 2) * size.frente,                 // filas completas de regulares
+      regsSlots: (size.fondo - 2) * size.frente + size.pico,    // + pico
       mando: null, jsec: [], jpn: [], cabos: [], regs: [], warnings: [], missing: 0,
     };
     c.mando = takeOwn(u, 'CAP');
@@ -145,7 +149,7 @@ export function allocate({ counts, forming, frente = 9, fondo = 8, sizes = {} })
     fillOwn(u, c.jsec, 3, ['TTE', 'BDA', 'SGTO1']);
     fillOwn(u, c.jpn, c.frente, ['SGTO1', 'SGTO', 'CABO1']);
     fillOwn(u, c.cabos, c.frente, ['CABO']);
-    fillOwn(u, c.regs, c.regsSlots, ['REG']);
+    fillOwn(u, c.regs, c.boxSlots, ['REG']);
     return c;
   });
 
@@ -175,7 +179,7 @@ export function allocate({ counts, forming, frente = 9, fondo = 8, sizes = {} })
     fillOwn(c.unit, c.jpn, c.frente, ['SGTO1', 'SGTO', 'CABO1']);
     fillFromPool(c.unit, c.jpn, c.frente, ['SGTO1', 'SGTO', 'CABO1']);
     fillFromPool(c.unit, c.cabos, c.frente, ['CABO']);
-    fillFromPool(c.unit, c.regs, c.regsSlots, ['REG']);
+    fillFromPool(c.unit, c.regs, c.boxSlots, ['REG']);
   }
 
   // ── Subidas de empleo cuando ni el pool llega ──────────────────────────
@@ -220,12 +224,19 @@ export function allocate({ counts, forming, frente = 9, fondo = 8, sizes = {} })
     c.cabos = [...regFill, ...c.cabos];
 
     // Rellenar la caja de regulares con lo que quede en el pool.
-    fillFromPool(c.unit, c.regs, c.regsSlots, ['REG']);
+    fillFromPool(c.unit, c.regs, c.boxSlots, ['REG']);
   }
 
   // ── Huecos de regulares que siguen vacíos: cabos sobrantes ─────────────
   // Ya no quedan regulares en ninguna compañía. Primero los cabos sobrantes
   // de la propia compañía; después los del pool (1-2-3-4-MAPO-SVS).
+  for (const c of companies) fillOwn(c.unit, c.regs, c.boxSlots, ['CABO']);
+  for (const c of companies) fillFromPool(c.unit, c.regs, c.boxSlots, ['CABO']);
+
+  // ── Picos: lo que sobra de las compañías, cuando las filas completas ya
+  // están llenas (regulares antes que cabos, propios antes que del pool).
+  for (const c of companies) fillOwn(c.unit, c.regs, c.regsSlots, ['REG']);
+  for (const c of companies) fillFromPool(c.unit, c.regs, c.regsSlots, ['REG']);
   for (const c of companies) fillOwn(c.unit, c.regs, c.regsSlots, ['CABO']);
   for (const c of companies) fillFromPool(c.unit, c.regs, c.regsSlots, ['CABO']);
 
@@ -274,8 +285,9 @@ export function allocate({ counts, forming, frente = 9, fondo = 8, sizes = {} })
 
 // Modo "forma todo el mundo": todos los cabos y regulares forman, repartidos
 // a partes iguales entre las compañías que forman, con el frente dado. El
-// fondo sale solo; lo que no llega a fila completa va de pico, y el resto
-// de la división (1 más) a las primeras compañías.
+// fondo (filas completas, iguales en todas) sale de la gente de las
+// compañías; lo que sobra y la gente de la Plana van de pico, y el resto de
+// la división (1 más) a las primeras compañías.
 export function allocateAll({ counts, forming, frente = 9 }) {
   frente = Math.max(1, Math.floor(frente));
   const formingOrdered = COMPANY_ORDER.filter((u) => forming.includes(u));
@@ -289,16 +301,24 @@ export function allocateAll({ counts, forming, frente = 9 }) {
     for (const r of ['CABO', 'REG']) total += Math.max(0, Math.floor(Number(counts[u]?.[r]) || 0));
   const huge = 2 + Math.ceil(total / frente) + 1;
   const probe = allocate({ counts, forming, frente, fondo: huge });
-  const placed = probe.companies.reduce((s, c) => s + c.cabos.length + c.regs.length, 0);
+  const people = probe.companies.flatMap((c) => [...c.cabos, ...c.regs]);
+  const placed = people.length;
+  const fromCompanies = people.filter((p) => p.origin !== 'PLANA').length;
 
   // 2ª pasada con el tamaño justo de cada compañía.
+  const rows = Math.floor(fromCompanies / (n * frente)); // fila de cabos + filas de regulares
   const per = Math.floor(placed / n);
   const rem = placed % n;
   const sizes = {};
   formingOrdered.forEach((u, i) => {
-    const slots = per + (i < rem ? 1 : 0); // fila de cabos + regulares
-    if (slots < frente) sizes[u] = { frente, fondo: 2, pico: 0 };
-    else sizes[u] = { frente, fondo: 1 + Math.floor(slots / frente), pico: slots % frente };
+    const slots = per + (i < rem ? 1 : 0); // fila de cabos + regulares + pico
+    if (rows < 1) { sizes[u] = { frente, fondo: 2, pico: 0 }; return; }
+    let fondo = 1 + rows;
+    let pico = slots - rows * frente;
+    // Si el pico llega a filas enteras, son filas completas.
+    fondo += Math.floor(pico / frente);
+    pico %= frente;
+    sizes[u] = { frente, fondo, pico };
   });
   return { ...allocate({ counts, forming, frente, fondo: 2, sizes }), mode: 'all' };
 }
