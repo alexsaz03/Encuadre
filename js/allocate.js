@@ -7,7 +7,13 @@
 //  - Los donantes dan a los más modernos primero.
 //  - Orden para dar y para recibir: 1 → 2 → 3 → 4 → MAPO → SVS.
 //  - Cubrir la Plana (mando + 3 oficiales + 3 suboficiales) es la primera
-//    prioridad del reparto de agregados.
+//    prioridad del reparto de agregados. En la fila de oficiales de la Plana
+//    van Cte y Cap (propios y luego sobrantes de otras unidades) antes que
+//    ningún Tte: los tenientes se guardan para jefes de sección.
+//  - Jefes de sección: tenientes siempre que los haya en alguna parte
+//    (también los que sobren de la Plana).
+//  - Cada compañía forma primero con su gente: sus regulares sobrantes van a
+//    su fila de cabos antes que ningún cabo agregado.
 //  - El mando de una compañía es siempre propio (Cap; si no, sube un Tte).
 //  - El fondo incluye la fila de jefes de pelotón y la de cabos:
 //    caja = frente × fondo = JPn (frente) + cabos (frente) + regulares ((fondo-2)·frente).
@@ -29,9 +35,11 @@ function normSize(s, frente, fondo) {
   const f = Math.max(1, Math.floor(Number(s?.frente ?? frente) || 1));
   const d = Math.max(2, Math.floor(Number(s?.fondo ?? fondo) || 2));
   const pico = Math.max(0, Math.floor(Number(s?.pico) || 0));
-  // Parte del pico reservada a la Plana (modo "forma todo el mundo").
-  const picoPlana = Math.min(pico, Math.max(0, Math.floor(Number(s?.picoPlana) || 0)));
-  return { frente: f, fondo: d, pico, picoPlana };
+  // Modo "forma todo el mundo": filas de regulares que se llenan primero
+  // (las demás, fila extra y pico, después) y plazas del final para la Plana.
+  const boxRows = Math.min(d - 2, Math.max(0, Math.floor(Number(s?.boxRows ?? d - 2))));
+  const picoPlana = Math.min((d - 2) * f + pico, Math.max(0, Math.floor(Number(s?.picoPlana) || 0)));
+  return { frente: f, fondo: d, pico, boxRows, picoPlana };
 }
 
 export const sizeLabel = ({ frente, fondo, pico }) =>
@@ -81,9 +89,9 @@ export function allocate({ counts, forming, frente = 9, fondo = 8, sizes = {} })
 
   // Toma 1 persona del pool: donantes en orden 1-2-3-4-MAPO-SVS,
   // y dentro de cada donante los más modernos primero.
-  function takePool(toUnit, eligible) {
+  function takePool(toUnit, eligible, donors = COMPANY_ORDER) {
     const ranks = modernFirst(eligible);
-    for (const donor of COMPANY_ORDER) {
+    for (const donor of donors) {
       if (donor === toUnit) continue;
       for (const rank of ranks) {
         if (avail[donor][rank] > 0) {
@@ -108,9 +116,9 @@ export function allocate({ counts, forming, frente = 9, fondo = 8, sizes = {} })
   // cada empleo (en el orden dado) en todos los donantes antes de pasar al
   // siguiente. Para jefes de sección: todos los Tte disponibles antes que
   // ningún Bda, y estos antes que ningún Sgto 1º.
-  function fillFromPoolByPreference(toUnit, out, slots, eligible) {
+  function fillFromPoolByPreference(toUnit, out, slots, eligible, donorsFor = () => COMPANY_ORDER) {
     for (const rank of eligible) {
-      for (const donor of COMPANY_ORDER) {
+      for (const donor of donorsFor(rank)) {
         if (donor === toUnit) continue;
         while (out.length < slots && avail[donor][rank] > 0) {
           avail[donor][rank]--;
@@ -125,7 +133,7 @@ export function allocate({ counts, forming, frente = 9, fondo = 8, sizes = {} })
   const plana = { unit: 'PLANA', mando: null, oficiales: [], suboficiales: [], warnings: [] };
   plana.mando = takeOwn('PLANA', 'TCOL') || takeOwn('PLANA', 'CTE');
   if (!plana.mando) plana.warnings.push('La Plana no tiene TCol ni Cte: el mando queda vacante.');
-  fillOwn('PLANA', plana.oficiales, 3, ['CTE', 'CAP', 'TTE']);
+  fillOwn('PLANA', plana.oficiales, 3, ['CTE', 'CAP']); // los Tte, solo si no hay Cap
   fillOwn('PLANA', plana.suboficiales, 3, ['BDA', 'SGTO1', 'SGTO']);
 
   // ── Compañías que forman: cubrir con gente propia ──────────────────────
@@ -133,7 +141,7 @@ export function allocate({ counts, forming, frente = 9, fondo = 8, sizes = {} })
     const size = normSize(sizes[u], frente, fondo);
     const c = {
       unit: u, ...size,
-      boxSlots: (size.fondo - 2) * size.frente,                 // filas completas de regulares
+      boxSlots: size.boxRows * size.frente,                     // filas que se llenan primero
       regsSlots: (size.fondo - 2) * size.frente + size.pico,    // + pico
       compSlots: (size.fondo - 2) * size.frente + size.pico - size.picoPlana, // sin la parte de la Plana
       mando: null, jsec: [], jpn: [], cabos: [], regs: [], warnings: [], missing: 0,
@@ -153,18 +161,24 @@ export function allocate({ counts, forming, frente = 9, fondo = 8, sizes = {} })
     fillOwn(u, c.jpn, c.frente, ['SGTO1', 'SGTO', 'CABO1']);
     fillOwn(u, c.cabos, c.frente, ['CABO']);
     fillOwn(u, c.regs, c.boxSlots, ['REG']);
+    fillOwn(u, c.cabos, c.frente, ['REG']); // sus regulares sobrantes, a su fila de cabos
     return c;
   });
 
   // ── Reparto del pool: la Plana primero ─────────────────────────────────
-  fillFromPool('PLANA', plana.oficiales, 3, ['CTE', 'CAP', 'TTE']);
+  fillFromPoolByPreference('PLANA', plana.oficiales, 3, ['CTE', 'CAP']);
+  fillOwn('PLANA', plana.oficiales, 3, ['TTE']);
+  fillFromPool('PLANA', plana.oficiales, 3, ['TTE']);
   fillFromPool('PLANA', plana.suboficiales, 3, ['BDA', 'SGTO1', 'SGTO']);
   if (plana.oficiales.length < 3)
     plana.warnings.push(`Faltan ${3 - plana.oficiales.length} oficial(es) para la fila de oficiales de la Plana.`);
   if (plana.suboficiales.length < 3)
     plana.warnings.push(`Faltan ${3 - plana.suboficiales.length} suboficial(es) para la fila de suboficiales de la Plana.`);
 
-  // Después, las compañías por orden de recepción.
+  // Después, las compañías por orden de recepción. Para jefes de sección
+  // también valen los tenientes que le sobren a la Plana.
+  const TTE_DONORS = [...COMPANY_ORDER, 'PLANA'];
+  const jsecDonors = (rank) => (rank === 'TTE' ? TTE_DONORS : COMPANY_ORDER);
   for (const c of companies) {
     // Jefes de sección: siempre que haya tenientes, son ellos. Un Sgto 1º
     // propio solo se queda de JSec si no quedan tenientes en ninguna parte;
@@ -172,12 +186,12 @@ export function allocate({ counts, forming, frente = 9, fondo = 8, sizes = {} })
     while (true) {
       const i = c.jsec.findIndex((p) => p.rank === 'SGTO1');
       if (i < 0) break;
-      const tte = takePool(c.unit, ['TTE']);
+      const tte = takePool(c.unit, ['TTE'], TTE_DONORS);
       if (!tte) break;
       const out = c.jsec.splice(i, 1, tte)[0];
       avail[out.origin][out.rank]++;
     }
-    fillFromPoolByPreference(c.unit, c.jsec, 3, ['TTE', 'BDA', 'SGTO1']);
+    fillFromPoolByPreference(c.unit, c.jsec, 3, ['TTE', 'BDA', 'SGTO1'], jsecDonors);
     // Recolocar en JPn al Sgto 1º propio que haya podido quedar liberado.
     fillOwn(c.unit, c.jpn, c.frente, ['SGTO1', 'SGTO', 'CABO1']);
     fillFromPool(c.unit, c.jpn, c.frente, ['SGTO1', 'SGTO', 'CABO1']);
@@ -269,6 +283,8 @@ export function allocate({ counts, forming, frente = 9, fondo = 8, sizes = {} })
   }
 
   for (const c of companies) {
+    // Fila de cabos: los regulares, por la izquierda.
+    c.cabos.sort((a, b) => (a.rank === 'REG' ? 0 : 1) - (b.rank === 'REG' ? 0 : 1));
     c.missing =
       (c.frente - c.jpn.length) + (c.frente - c.cabos.length) + (c.regsSlots - c.regs.length);
     if (c.missing > 0)
@@ -288,9 +304,12 @@ export function allocate({ counts, forming, frente = 9, fondo = 8, sizes = {} })
 
 // Modo "forma todo el mundo": todos los cabos y regulares forman, repartidos
 // a partes iguales entre las compañías que forman, con el frente dado. El
-// fondo (filas completas, iguales en todas) sale de la gente de las
-// compañías. Lo que sobra de las compañías va de pico repartido, uno a cada
-// compañía empezando por la 1ª; detrás, la gente de la Plana, repartida igual.
+// fondo sale de contar a todos: todas las compañías al mínimo que da; con lo
+// que sobra, una fila completa más a las compañías en orden (1ª, 2ª...)
+// mientras dé; lo que no llega a fila completa va de pico repartido entre las
+// compañías sin fila extra. La gente de compañías llena primero los cuadros
+// mínimos; la fila extra y los picos se llenan después, y la Plana la última
+// (primero en los picos, luego al final de las filas extra).
 export function allocateAll({ counts, forming, frente = 9 }) {
   frente = Math.max(1, Math.floor(frente));
   const formingOrdered = COMPANY_ORDER.filter((u) => forming.includes(u));
@@ -309,20 +328,33 @@ export function allocateAll({ counts, forming, frente = 9 }) {
   const fromCompanies = people.filter((p) => p.origin !== 'PLANA').length;
 
   // 2ª pasada con el tamaño justo de cada compañía.
-  const rows = Math.floor(fromCompanies / (n * frente)); // fila de cabos + filas de regulares
+  const rows = Math.floor(placed / (n * frente));  // fila de cabos + filas de regulares
   const fromPlana = placed - fromCompanies;
-  const share = (total, i) => Math.floor(total / n) + (i < total % n ? 1 : 0);
+  const share = (total, i, k = n) => (k > 0 ? Math.floor(total / k) + (i < total % k ? 1 : 0) : 0);
+  const left = placed - n * rows * frente;           // < n·frente
+  const extraRows = Math.floor(left / frente);       // compañías con una fila más
+  const rest = left - extraRows * frente;            // pico
+  const planaInPico = Math.min(fromPlana, rest);
+  const planaInExtra = Math.min(fromPlana - planaInPico, extraRows * frente);
   const sizes = {};
   formingOrdered.forEach((u, i) => {
     if (rows < 1) {
       sizes[u] = { frente, fondo: 2, pico: 0 };
       return;
     }
-    let fondo = 1 + rows;
-    let picoComp = share(fromCompanies - n * rows * frente, i);
-    if (picoComp >= frente) { fondo++; picoComp -= frente; } // fila entera de compañías
-    const picoPlana = share(fromPlana, i);
-    sizes[u] = { frente, fondo, pico: picoComp + picoPlana, picoPlana };
+    if (i < extraRows) {
+      sizes[u] = {
+        frente, fondo: 2 + rows, pico: 0,
+        boxRows: rows - 1,                             // la fila extra se llena después
+        picoPlana: share(planaInExtra, i, extraRows),
+      };
+    } else {
+      const j = i - extraRows;
+      sizes[u] = {
+        frente, fondo: 1 + rows, pico: share(rest, j, n - extraRows),
+        picoPlana: share(planaInPico, j, n - extraRows),
+      };
+    }
   });
   return { ...allocate({ counts, forming, frente, fondo: 2, sizes }), mode: 'all' };
 }

@@ -295,9 +295,9 @@ test('forma todo el mundo: sube o baja el fondo según la gente', () => {
     forming: ['1', '2'],
     frente: 9,
   };
-  // cabos+regs = 9+70 + 9+30 + 3 = 121 → 61 y 60 → 9×7 +7 y 9×7 +6
+  // 121 en total → 9×7 (54) cada una; sobran 13: 1 fila más a la 1ª y 4 de pico a la 2ª.
   const r = allocateAll(input);
-  assert.deepEqual(r.companies.map((c) => [c.fondo, c.pico]), [[7, 7], [7, 6]]);
+  assert.deepEqual(r.companies.map((c) => [c.fondo, c.pico]), [[8, 0], [7, 4]]);
   assert.ok(r.companies.every((c) => c.missing === 0));
   assert.deepEqual(r.leftovers, {});
 });
@@ -339,8 +339,9 @@ test('picos: lo que sobra de las compañías va al final, tras llenar todos los 
   assert.equal(c1.missing + c2.missing, 0);
 });
 
-test('forma todo el mundo: la Plana va en el pico repartida, 1 a cada compañía desde la 1ª', () => {
+test('forma todo el mundo: la fila extra se llena tras los cuadros, la Plana al final', () => {
   // Compañías: 3×63 justos (9×8) + 4 regulares de la 4ª, que no forma. Plana: 5 regulares.
+  // 4 + 5 = 9: una fila más para la 1ª, con los de la 4ª y detrás los de la Plana.
   const input = {
     counts: {
       PLANA: { ...PLANA_OK, REG: 5 },
@@ -352,10 +353,80 @@ test('forma todo el mundo: la Plana va en el pico repartida, 1 a cada compañía
   };
   const r = allocateAll(input);
   const pico = (c) => c.regs.slice(c.boxSlots).map((p) => p.origin);
-  assert.deepEqual(r.companies.map(pico), [['4', '4', 'PLANA', 'PLANA'], ['4', 'PLANA', 'PLANA'], ['4', 'PLANA']]);
+  assert.deepEqual(r.companies.map((c) => [c.fondo, c.pico]), [[9, 0], [8, 0], [8, 0]]);
+  assert.deepEqual(r.companies[0].regs.slice(54).map((p) => p.origin),
+    ['4', '4', '4', '4', 'PLANA', 'PLANA', 'PLANA', 'PLANA', 'PLANA']);
   for (const c of r.companies) {
-    assert.equal(c.fondo, 8);
     assert.equal(c.missing, 0);
+    assert.ok(c.regs.slice(0, 54).every((p) => p.origin !== 'PLANA'));
   }
+  assert.deepEqual(r.leftovers, {});
+});
+
+test('oficiales de la Plana: capitanes sobrantes antes que tenientes; el Tte va a JSec', () => {
+  // Plana: TCol de mando y 2 Cap. La 4ª (no forma) tiene 1 Cap y 1 Tte.
+  // La 1ª tiene 2 Tte: le falta un JSec y SVS tiene un Sgto 1º.
+  const input = {
+    counts: {
+      PLANA: { TCOL: 1, CAP: 2, BDA: 1, SGTO1: 1, SGTO: 1 },
+      1: { ...CIA_EXACTA, TTE: 2 },
+      4: { CAP: 1, TTE: 1 },
+      SVS: { SGTO1: 1 },
+    },
+    forming: ['1'],
+    frente: 9,
+    fondo: 8,
+  };
+  const r = allocate(input);
+  assert.deepEqual(r.plana.oficiales.map((p) => `${p.rank}-${p.origin}`).sort(), ['CAP-4', 'CAP-PLANA', 'CAP-PLANA']);
+  const c = r.companies[0];
+  assert.deepEqual(c.jsec.map((p) => `${p.rank}-${p.origin}`).sort(), ['TTE-1', 'TTE-1', 'TTE-4']);
+  assert.deepEqual(r.leftovers.SVS, { SGTO1: 1 });
+});
+
+test('los tenientes que sobran en la Plana pasan a jefes de sección', () => {
+  const input = {
+    counts: {
+      PLANA: { ...PLANA_OK, TTE: 2 }, // oficiales: Cte, Cap y un Tte; sobra 1 Tte
+      1: { ...CIA_EXACTA, TTE: 2, SGTO1: 3 }, // el Sgto 1º de JSec cede el puesto
+    },
+    forming: ['1'],
+    frente: 9,
+    fondo: 8,
+  };
+  const r = allocate(input);
+  const c = r.companies[0];
+  assert.deepEqual(c.jsec.map((p) => `${p.rank}-${p.origin}`).sort(), ['TTE-1', 'TTE-1', 'TTE-PLANA']);
+});
+
+test('una compañía forma con su gente: su regular sobrante va a su fila de cabos antes que cabos agregados', () => {
+  // 3ª: 55 regulares (sobra 1) y solo 5 cabos. SVS (no forma) tiene 4 cabos.
+  const input = base({ 1: { ...CIA_EXACTA, REG: 53 }, 3: { ...CIA_EXACTA, CABO: 5, REG: 55 } });
+  input.counts.SVS = { CABO: 4 };
+  const r = allocate(input);
+  const c3 = r.companies.find((c) => c.unit === '3');
+  const c1 = r.companies.find((c) => c.unit === '1');
+  assert.equal(c3.cabos.length, 9);
+  assert.equal(c3.cabos.filter((p) => p.origin === '3').length, 6); // 5 cabos + 1 regular propio
+  assert.equal(c3.cabos[0].rank, 'REG');
+  assert.equal(c3.cabos.filter((p) => p.origin === 'SVS').length, 3);
+  assert.ok(!c1.regs.some((p) => p.origin === '3')); // el regular de la 3ª no se va a la 1ª
+});
+
+test('forma todo el mundo: lo que sobra hace filas completas en orden y el resto va de pico al resto', () => {
+  // Compañías: 4×63 (9×8) + 22 regulares de MAPO (no forma): 2 filas más (1ª y 2ª)
+  // y 4 de pico repartidos entre la 3ª y la 4ª.
+  const input = {
+    counts: {
+      PLANA: { ...PLANA_OK },
+      1: { ...CIA_EXACTA }, 2: { ...CIA_EXACTA }, 3: { ...CIA_EXACTA }, 4: { ...CIA_EXACTA },
+      MAPO: { REG: 22 },
+    },
+    forming: ['1', '2', '3', '4'],
+    frente: 9,
+  };
+  const r = allocateAll(input);
+  assert.deepEqual(r.companies.map((c) => [c.fondo, c.pico]), [[9, 0], [9, 0], [8, 2], [8, 2]]);
+  assert.ok(r.companies.every((c) => c.missing === 0));
   assert.deepEqual(r.leftovers, {});
 });
